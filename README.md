@@ -161,6 +161,76 @@ letter__char1(N, C) :-
 The formula is exact on the domain by exhaustion. Outside the domain, the
 sliced program answers.
 
+## Intervals: one program per run of positions
+
+`plop2 chars` writes one program per output character, and computing
+characters 1..n by calling each one costs one chain walk per character, so it
+grows quadratically. Neighbouring positions often have the same program except
+for the position number. `plop2 intervals` groups maximal runs `Lo..Hi` of
+such positions and writes one program per run, with the position as a loop
+counter:
+
+```sh
+plop2 intervals examples/greet.pl greet/2 12 -o greet_iv.pl
+```
+
+```prolog
+% intervals: greet__chars12(In..., Rs) gives [R_1, ..., R_12], one program per run:
+%   positions 1..7: one pass over the run (plop2_span)
+%   positions 8..12: one pass over the run (plop2_span)
+greet__span1_7__alt(_, Rs) :-
+    Rs = [c('H'), c(e), c(l), c(l), c(o), c((',')), c(' ')].
+greet__span8_12__alt(Name, Rs) :-
+    plop2_span(8, 12, [plop2_chain_c([plop2_static(['H', e, l, l, o, (','), ' ']), plop2_value(Name)]), plop2_static([!])], Rs).
+greet__chars12(A1, Rs) :-
+    greet__span1_7(A1, R0),
+    greet__span8_12(A1, R1),
+    plop2_append_all([R0, R1], Rs).
+```
+
+Each run's clauses keep the per-position clause's goals; only the last goal
+changes:
+
+| per-position last goal | run last goal |
+| --- | --- |
+| `plop2_chain(K, Parts, R)` | `plop2_span(Lo, Hi, Parts, Rs)`: one pass over the parts |
+| `plop2_nth_r(K, T, R)` | `plop2_span_nth(Lo, Hi, T, Rs)` |
+| `R = c(x)` or `R = none` (a different constant per position) | `Rs = [V_Lo, ..., V_Hi]` |
+
+`NAME__charsN(In..., Rs)` joins the runs. `R_K` is what `NAME__charK__r`
+gives (`c(C)` or `none`), so the per-position programs stay in the file and
+agree with it.
+
+**Loops.** With `--loops`, a run whose position number sits inside the body
+(such as `I is Len - K + 1` in `backwards/2`) becomes one program
+`NAME__spanLo_Hi__at(K, In..., R)` with `K` a variable, run by a counter loop
+from `Lo` to `Hi`. It is one program instead of one per position, but it is no
+faster, so it is off by default.
+
+**Proof** (rule INTERVAL in [docs/proof_rules.md](docs/proof_rules.md)). The
+checker turns every run clause back into the per-position clause for each `K`
+in `Lo..Hi` (`plop2_span` into `plop2_chain(K, ...)`, the list into its `K`-th
+constant, the loop variable into `K`). The result must be a variant of that
+position's checked program. It regenerates the wrappers, the loop and
+`NAME__charsN`, and requires the runs to cover `1..N` in order.
+
+**Measured** (SWI-Prolog 9.0.4, all characters 1..N, the same answers both ways):
+
+| program | N | input length | one call per position | intervals | speed-up |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `greet/2` | 100 | 91 | 1.428 ms | 0.020 ms | 70x |
+| `greet/2` | 400 | 391 | 34.121 ms | 0.107 ms | 318x |
+| `greet/2` | 400 | 3 | 6131.374 ms | 0.070 ms | 87,880x |
+| `guarded/2` | 400 | 391 | 0.800 ms | 0.020 ms | 40x |
+| `guarded/2` | 400 | 3 | 45.961 ms | 0.053 ms | 872x |
+| `backwards/2`, `--loops` | 400 | 391 | 1.213 ms | 1.105 ms | 1.1x |
+| `shout/2`, `--loops` | 400 | 391 | 1.121 ms | 0.926 ms | 1.2x |
+
+The gain comes from `plop2_part_length/3`. For a position past the end of a
+part, it counts down to find the part's length, so one call per position does
+that work again and again. `plop2_span/4` walks the parts once. Loops save
+code, not time. `swipl tests/bench_intervals.pl` re-runs these measurements.
+
 ## Limits
 
 - **Text built-ins in dropped goals** are assumed to receive values of their
