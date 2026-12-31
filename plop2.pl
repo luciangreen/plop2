@@ -45,6 +45,7 @@ candidate_dir(Here, D) :-
 :- ensure_loaded(src/plop2_util).
 :- ensure_loaded(src/slice).
 :- ensure_loaded(src/formula).
+:- ensure_loaded(src/intervals).
 :- ensure_loaded(src/plop_proof).
 :- ensure_loaded(src/plop2_cli).
 

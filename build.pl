@@ -67,7 +67,7 @@ mode(Args) :-
               true)))).
 
 sources(['plop2.pl', 'build.pl', 'src/plop2_util.pl', 'src/slice.pl', 'src/formula.pl',
-         'src/plop_proof.pl', 'src/plop2_cli.pl', 'tests/cli.pl', 'io/ios.pl']).
+         'src/intervals.pl', 'src/plop_proof.pl', 'src/plop2_cli.pl', 'tests/cli.pl', 'io/ios.pl']).
 
 tests :-
     getenv('DETLOG2_DIR', D2),

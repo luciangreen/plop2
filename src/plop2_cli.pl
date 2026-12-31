@@ -10,6 +10,10 @@ usage_text(T) :-
       "",
       "  plop2 chars FILE NAME/ARITY N [--out-arg I] [-o OUT]",
       "        write NAME__char1 .. NAME__charN, each computing only its character",
+      "  plop2 intervals FILE NAME/ARITY N [--out-arg I] [--loops] [-o OUT]",
+      "        as chars, plus one program per run of positions Lo..Hi that differ only in",
+      "        the position number, computed in one pass, and NAME__charsN for positions",
+      "        1..N; --loops also runs other such runs with the position as a loop counter",
       "  plop2 run FILE GOAL N [--out-arg I] [-o OUT]",
       "        give the inputs as character lists (\"...\"); each position's program is run",
       "        on input character variables I1..Im, then on the input; compares with the",
@@ -28,13 +32,13 @@ die(Msg) :-
     throw(cli_exit(1)).
 
 % ---------------------------------------------------------------------------
-% Flags: pf(OutArg, OutFile, Domain, DomainArg, Mnns, PositionalRev)
+% Flags: pf(OutArg, OutFile, Domain, DomainArg, Mnns, PositionalRev, Loops)
 
 parse_flags(Args, E) :-
-    catch(( flags_go(Args, pf(nothing, nothing, nothing, 1, nothing, []), F), E = right(F) ),
+    catch(( flags_go(Args, pf(nothing, nothing, nothing, 1, nothing, [], false), F), E = right(F) ),
           flag_error(M), E = left(M)).
 
-flags_go([], pf(OA, OF, D, DA, Mn, P), pf(OA, OF, D, DA, Mn, P1)) :-
+flags_go([], pf(OA, OF, D, DA, Mn, P, Lp), pf(OA, OF, D, DA, Mn, P1, Lp)) :-
     rev(P, P1).
 flags_go([A|As], F0, F) :-
     atom_string(A, AS),
@@ -47,31 +51,34 @@ flag_kind(AS, As, K) :-
     if_commit(( AS == "--domain", As = [_|_] ), K = domain,
     if_commit(( AS == "--domain-arg", As = [_|_] ), K = domainarg,
     if_commit(( AS == "--mnns", As = [_|_] ), K = mnns,
+    if_commit(AS == "--loops", K = loops,
     if_commit(string_concat("--", _, AS), K = unknown,
-              K = positional)))))).
+              K = positional))))))).
 
-flag_step(outarg, _, [I|R], pf(_, OF, D, DA, Mn, P), F) :-
+flag_step(outarg, _, [I|R], pf(_, OF, D, DA, Mn, P, Lp), F) :-
     read_int(I, N),
-    flags_go(R, pf(just(N), OF, D, DA, Mn, P), F).
-flag_step(out, _, [O|R], pf(OA, _, D, DA, Mn, P), F) :-
+    flags_go(R, pf(just(N), OF, D, DA, Mn, P, Lp), F).
+flag_step(out, _, [O|R], pf(OA, _, D, DA, Mn, P, Lp), F) :-
     atom_string(O, OS),
-    flags_go(R, pf(OA, just(OS), D, DA, Mn, P), F).
-flag_step(domain, _, [X|R], pf(OA, OF, _, DA, Mn, P), F) :-
+    flags_go(R, pf(OA, just(OS), D, DA, Mn, P, Lp), F).
+flag_step(domain, _, [X|R], pf(OA, OF, _, DA, Mn, P, Lp), F) :-
     atom_string(X, XS),
     if_commit(( sub_string(XS, B, 2, _, ".."), split_domain(XS, B, Lo, Hi) ),
-              flags_go(R, pf(OA, OF, just(Lo-Hi), DA, Mn, P), F),
+              flags_go(R, pf(OA, OF, just(Lo-Hi), DA, Mn, P, Lp), F),
               throw(flag_error("--domain expects LO..HI"))).
-flag_step(domainarg, _, [I|R], pf(OA, OF, D, _, Mn, P), F) :-
+flag_step(domainarg, _, [I|R], pf(OA, OF, D, _, Mn, P, Lp), F) :-
     read_int(I, N),
-    flags_go(R, pf(OA, OF, D, N, Mn, P), F).
-flag_step(mnns, _, [X|R], pf(OA, OF, D, DA, _, P), F) :-
+    flags_go(R, pf(OA, OF, D, N, Mn, P, Lp), F).
+flag_step(mnns, _, [X|R], pf(OA, OF, D, DA, _, P, Lp), F) :-
     atom_string(X, XS),
-    flags_go(R, pf(OA, OF, D, DA, just(XS), P), F).
+    flags_go(R, pf(OA, OF, D, DA, just(XS), P, Lp), F).
+flag_step(loops, _, R, pf(OA, OF, D, DA, Mn, P, _), F) :-
+    flags_go(R, pf(OA, OF, D, DA, Mn, P, true), F).
 flag_step(unknown, AS, _, _, _) :-
     string_concat("unknown option ", AS, M),
     throw(flag_error(M)).
-flag_step(positional, AS, R, pf(OA, OF, D, DA, Mn, P), F) :-
-    flags_go(R, pf(OA, OF, D, DA, Mn, [AS|P]), F).
+flag_step(positional, AS, R, pf(OA, OF, D, DA, Mn, P, Lp), F) :-
+    flags_go(R, pf(OA, OF, D, DA, Mn, [AS|P], Lp), F).
 
 %  Haskell's break (== '.'): the split is at the first '.', which must
 %  start "..".
@@ -86,12 +93,13 @@ split_domain(XS, B, Lo, Hi) :-
 read_int(X, N) :-
     if_commit(catch(number_string(N0, X), _, fail), N = N0, throw(flag_error("Prelude.read: no parse"))).
 
-fl_out_arg(pf(OA, _, _, _, _, _), OA).
-fl_out_file(pf(_, OF, _, _, _, _), OF).
-fl_domain(pf(_, _, D, _, _, _), D).
-fl_domain_arg(pf(_, _, _, DA, _, _), DA).
-fl_mnns(pf(_, _, _, _, Mn, _), Mn).
-fl_pos(pf(_, _, _, _, _, P), P).
+fl_out_arg(pf(OA, _, _, _, _, _, _), OA).
+fl_out_file(pf(_, OF, _, _, _, _, _), OF).
+fl_domain(pf(_, _, D, _, _, _, _), D).
+fl_domain_arg(pf(_, _, _, DA, _, _, _), DA).
+fl_mnns(pf(_, _, _, _, Mn, _, _), Mn).
+fl_pos(pf(_, _, _, _, _, P, _), P).
+fl_loops(pf(_, _, _, _, _, _, L), L).
 
 % ---------------------------------------------------------------------------
 
@@ -117,6 +125,7 @@ bad_arguments :-
     die(M).
 
 dispatch_known("chars", [_, _, _]).
+dispatch_known("intervals", [_, _, _]).
 dispatch_known("run", [_, _, _]).
 dispatch_known("formula", [_, _, _]).
 dispatch_known("proof-check", [_, _, _]).
@@ -132,6 +141,34 @@ dispatch("chars", [File, KeyS, NS], Fl) :-
     proved(P, Steps, Prog, Report),
     conc(Evs, Report, HL),
     header(File, HL, SR, Hdr),
+    write_out(Fl, Hdr, Prog, Steps).
+dispatch("intervals", [File, KeyS, NS], Fl) :-
+    load_cut_free(File, P, Evs),
+    parse_key(KeyS, Key),
+    read_int_or_die(NS, N),
+    out_pos(Fl, Key, J),
+    slice_positions(P, Key, J, N, SR),
+    sr_clauses(SR, ClMap),
+    fl_loops(Fl, Loops),
+    interval_clauses(ClMap, Key, J, N, Loops, IvCls, IvSteps),
+    interval_helper_source(HS),
+    parse_program(HS, HE),
+    if_commit(HE = right(HP), true, ( HE = left(HM), string_concat("interval helpers: ", HM, HMM), throw(error(HMM)) )),
+    program_clauses(HP, HKCs),
+    findall(C, ( member(_-Cs, HKCs), member(C, Cs) ), HCls),
+    conc(IvCls, HCls, Extra),
+    generated(P, SR, Key, J, N, Extra, Prog),
+    sr_steps(SR, Steps0),
+    conc(Steps0, IvSteps, Steps),
+    proved(P, Steps, Prog, Report),
+    conc(Evs, Report, HL),
+    header(File, HL, SR, Hdr0),
+    interval_plan(ClMap, Key, J, N, Loops, Runs),
+    findall(L, ( member(run(Lo, Hi, S), Runs), run_note(Lo, Hi, S, L) ), RLs),
+    chars_name(Key, J, N, CN),
+    format(string(L0), "% intervals: ~w(In..., Rs) gives [R_1, ..., R_~d], one program per run:", [CN, N]),
+    unlines([L0|RLs], IvHdr),
+    atomic_list_concat([Hdr0, IvHdr], Hdr),
     write_out(Fl, Hdr, Prog, Steps).
 dispatch("run", [File, GoalS, NS], Fl) :-
     read_int_or_die(NS, N),
@@ -151,6 +188,17 @@ dispatch("proof-check", [File, Out, ProofFile], _) :-
     if_commit(CE = right(Lines),
               forall_lines(Lines),
               ( CE = left(M), string_concat("proof rejected: ", M, DM), die(DM) )).
+
+run_note(Lo, Hi, S, L) :-
+    run_kind(S, Kind),
+    run_note_(Kind, Lo, Hi, L).
+
+run_note_(span, Lo, Hi, L) :-
+    format(string(L), "%   positions ~d..~d: one pass over the run (plop2_span)", [Lo, Hi]).
+run_note_(loop, Lo, Hi, L) :-
+    format(string(L), "%   positions ~d..~d: one program, the position is the loop counter K", [Lo, Hi]).
+run_note_(single, Lo, _, L) :-
+    format(string(L), "%   position ~d: its own program", [Lo]).
 
 forall_lines([]).
 forall_lines([L|Ls]) :-

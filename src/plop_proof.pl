@@ -147,7 +147,12 @@ check_plop_proof_(Src, Steps, Gen, [Report]) :-
     findall(C, member(C-_, Justified), JCs),
     findall(W, ( member(W, Wrappers), W = clause(WH, _, _), goal_key(WH, just(WK)),
                  ord_nonmember(WK, FormulaKeys) ), Ws1),
-    concat_lists([JCs, Ws1, Disps, FormulaCls, InputCls], Expected),
+    findall(S, ( member(S, Steps), S = comp(interval_step, _) ), IvSteps),
+    maplist(check_interval(Gen, ResultClauses), IvSteps, IvClss),
+    concat_lists(IvClss, IvCls),
+    findall(S, ( member(S, Steps), S = comp(chars_step, _) ), CSteps),
+    maplist(check_chars(IvSteps), CSteps, CharsCls),
+    concat_lists([JCs, Ws1, Disps, FormulaCls, InputCls, IvCls, CharsCls], Expected),
     pp_by_key(Expected, ByKey),
     prog_order(Src, SO),
     sort(SO, SourceKeys),
@@ -158,7 +163,10 @@ check_plop_proof_(Src, Steps, Gen, [Report]) :-
     length(Slices, NS),
     length(FormulaCls, NF),
     length(InputCls, NI),
-    format(string(Report), "proof accepted: ~d slice steps, ~d formula steps, ~d input-character steps", [NS, NF, NI]).
+    length(IvSteps, NIv),
+    if_commit(NIv =:= 0,
+              format(string(Report), "proof accepted: ~d slice steps, ~d formula steps, ~d input-character steps", [NS, NF, NI]),
+              format(string(Report), "proof accepted: ~d slice steps, ~d formula steps, ~d input-character steps, ~d interval steps", [NS, NF, NI, NIv])).
 
 slice_spec_of(S, Sp) :-
     if_commit(S = comp(slice_step, [St|_]), pp_sp_of(St, Sp), pp_fail("bad step")).
@@ -221,7 +229,9 @@ pp_in_generated(Gen, K) :-
 %  the helpers are part of the language plop2 targets; they are compared
 %  with this copy (see docs/proof_rules.md for their lemmas)
 helper_program_copy(P) :-
-    helper_copy_lines(Ls),
+    helper_copy_lines(Ls0),
+    interval_helper_copy_lines(Ls1),
+    conc(Ls0, Ls1, Ls),
     atomic_list_concat(Ls, '\n', A),
     atom_string(A, S),
     parse_program(S, PE),
@@ -1244,3 +1254,238 @@ take_events(N, S, Evs) :-
                 if_commit(F = [E|T],
                           ( N1 is N - 1, take_events(N1, T, Evs1), Evs = [E|Evs1] ),
                           Evs = []) )).
+
+% ---------------------------------------------------------------------------
+% Intervals (rule INTERVAL in docs/proof_rules.md)
+%
+% An interval_step(Key, J, Lo, Hi, span) justifies the span program for
+% positions Lo..Hi: every clause of NAME__spanLo_Hi__alt, with its list
+% result Rs turned back into one element R for a position K, must be a
+% variant of the checked clause of NAME__charK__alt, for every K in Lo..Hi.
+% Its last goal must be plop2_span/4, plop2_span_nth/4 or Rs = [V...] with
+% constants V, Rs must occur nowhere else in the clause, and the earlier
+% goals are then the same for every K.  The wrapper and the chars program
+% are regenerated here.
+
+pp_iv_name(spec(F/N, J, _), Lo, Hi, Name) :-
+    N1 is N - 1,
+    if_commit(J =:= N1,
+              format(atom(Name), "~w__span~d_~d", [F, Lo, Hi]),
+              ( J1 is J + 1, format(atom(Name), "~w__a~d_span~d_~d", [F, J1, Lo, Hi]) )).
+
+pp_chars_name(F/N, J, Nn, Name) :-
+    N1 is N - 1,
+    if_commit(J =:= N1,
+              format(atom(Name), "~w__chars~d", [F, Nn]),
+              ( J1 is J + 1, format(atom(Name), "~w__a~d_chars~d", [F, J1, Nn]) )).
+
+pp_iv_of(T, iv(Key, J, Lo, Hi, Kind)) :-
+    if_commit(T = comp(interval_step, [comp('/', [atom(F), int(N)]), int(J), int(Lo), int(Hi), atom(Kind)]),
+              ( Key = F/N,
+                pp_ensure(( 1 =< Lo, Lo =< Hi ), "interval_step: bad range"),
+                pp_ensure(memberchk(Kind, [span, loop, single]), "interval_step: bad kind") ),
+              pp_fail("bad interval_step")).
+
+%  check_interval(+Gen, +ResultClauses, +Step, -ExpectedClauses)
+check_interval(Gen, RCs, T, Cls) :-
+    pp_iv_of(T, iv(Key, J, Lo, Hi, Kind)),
+    if_commit(Kind == single,
+              ( pp_ensure(Lo =:= Hi, "a single interval has one position"),
+                pp_ensure(memberchk(spec(Key, J, Lo)-_, RCs), "single interval: no program for its position"),
+                Cls = [] ),
+              if_commit(Kind == span,
+                        check_span(Gen, RCs, Key, J, Lo, Hi, Cls),
+                        check_loop(Gen, RCs, Key, J, Lo, Hi, Cls))).
+
+%  A loop run: every clause of NAME__spanLo_Hi__at(K, ...), with K replaced
+%  by the number k, must be a variant of the checked clause of
+%  NAME__charK__alt, for each k in Lo..Hi.  The loop itself is regenerated.
+check_loop(Gen, RCs, Key, J, Lo, Hi, Cls) :-
+    Key = _/N,
+    pp_iv_name(spec(Key, J, Lo), Lo, Hi, Name),
+    atom_concat(Name, '__at', AtN),
+    atom_concat(Name, '__r', RN),
+    atom_concat(Name, '__loop', LoopN),
+    format(string(Where), "~w", [AtN]),
+    N1 is N + 1,
+    prog_lookup(Gen, AtN/N1, MC),
+    if_commit(MC = just(Cs), true, ( string_concat("missing loop program ", Where, M0), pp_fail(M0) )),
+    string_concat(Where, ": the first argument must be the variable K", MK),
+    pp_ensure(maplist(pp_k_first, Cs), MK),
+    forall_k(Lo, Hi, pp_loop_matches(RCs, Key, J, Cs, Where)),
+    pp_head_vars(N, As),
+    Rs = var(N, 'Rs'),
+    Kv is N + 1, K = var(Kv, 'K'),
+    Rv is N + 2, R = var(Rv, 'R'),
+    R1v is N + 3, Rs1 = var(R1v, 'Rs1'),
+    K1v is N + 4, K1 = var(K1v, 'K1'),
+    NV is N + 5,
+    replace_nth0(As, J, Rs, ArgsRs),
+    replace_nth0(As, J, R, ArgsR),
+    replace_nth0(As, J, Rs1, ArgsRs1),
+    CS = clause(comp(Name, ArgsRs), comp(LoopN, [int(Lo)|ArgsRs]), NV),
+    mk_conj([comp(RN, [K|ArgsR]), comp('=', [Rs, comp('.', [R, Rs1])]),
+             comp(is, [K1, comp('+', [K, int(1)])]), comp(LoopN, [K1|ArgsRs1])], Step),
+    CL = clause(comp(LoopN, [K|ArgsRs]),
+                comp(';', [comp('->', [comp('>', [K, int(Hi)]), comp('=', [Rs, atom('[]')])]), Step]), NV),
+    CR = clause(comp(RN, [K|ArgsR]), comp(once, [comp(AtN, [K|ArgsR])]), NV),
+    conc([CS, CL, CR], Cs, Cls).
+
+pp_k_first(clause(comp(_, [var(_, _)|_]), _, _)).
+
+pp_loop_matches(RCs, Key, J, Cs, Where, K) :-
+    Sp = spec(Key, J, K),
+    findall(C, ( member(Sp1-C, RCs), Sp1 == Sp ), Checked),
+    pp_sp_name(Sp, SN),
+    atom_concat(SN, '__alt', AN),
+    maplist(pp_unloop(K, AN), Cs, Back),
+    format(string(M), "~w: does not give the checked program of position ~d", [Where, K]),
+    pp_ensure(( same_length(Back, Checked), maplist(pp_variant, Back, Checked) ), M).
+
+pp_unloop(K, AN, clause(comp(_, [var(KI, _)|Args]), Body, NV), clause(comp(AN, Args1), Body1, NV)) :-
+    pp_subst_var(KI, int(K), comp(p, Args), comp(p, Args1)),
+    pp_subst_var(KI, int(K), Body, Body1).
+
+pp_subst_var(I, X, T, T1) :-
+    if_commit(T = var(I0, _),
+              if_commit(I0 =:= I, T1 = X, T1 = T),
+              if_commit(T = comp(F, As),
+                        ( maplist(pp_subst_var(I, X), As, As1), T1 = comp(F, As1) ),
+                        T1 = T)).
+
+check_span(Gen, RCs, Key, J, Lo, Hi, [W|Cs]) :-
+    Key = _/N,
+    pp_iv_name(spec(Key, J, Lo), Lo, Hi, Name),
+    atom_concat(Name, '__alt', AltName),
+    format(string(Where), "~w", [AltName]),
+    prog_lookup(Gen, AltName/N, MC),
+    if_commit(MC = just(Cs), true, ( string_concat("missing span program ", Where, M0), pp_fail(M0) )),
+    maplist(pp_span_clause_ok(J, Lo, Hi, Where), Cs),
+    forall_k(Lo, Hi, pp_span_matches(RCs, Key, J, Lo, Cs, Where)),
+    pp_head_vars(N, As),
+    replace_nth0(As, J, var(N, 'Rs'), Args),
+    NV is N + 1,
+    W = clause(comp(Name, Args), comp(once, [comp(AltName, Args)]), NV).
+
+forall_k(Lo, Hi, G) :-
+    if_commit(Lo > Hi, true, ( call(G, Lo), Lo1 is Lo + 1, forall_k(Lo1, Hi, G) )).
+
+%  the result list occurs only at the output position and in the last goal
+pp_span_clause_ok(J, Lo, Hi, Where, clause(comp(_, Args), Body, _)) :-
+    string_concat(Where, ": bad span clause", M),
+    pp_ensure(( nth0(J, Args, Rs), Rs = var(RI, _),
+                findall(A, ( nth0(I, Args, A), I =\= J ), Others),
+                term_var_ids(comp(p, Others), OV), ord_nonmember(RI, OV),
+                conj_list(Body, Gs), pp_split_last(Gs, Prefix, Last),
+                term_var_ids(comp(p, Prefix), PV), ord_nonmember(RI, PV),
+                pp_span_last_ok(Last, Rs, Lo, Hi) ), M).
+
+pp_split_last([G], [], G).
+pp_split_last([G, H|Hs], [G|P], L) :-
+    pp_split_last([H|Hs], P, L).
+
+:- relation(pp_split_last/3).
+
+pp_span_last_ok(comp(plop2_span, [int(L), int(H), Parts, Rs0]), Rs, Lo, Hi) :-
+    L =:= Lo, H =:= Hi, Rs0 == Rs,
+    term_var_ids(Parts, PV), Rs = var(RI, _), ord_nonmember(RI, PV).
+pp_span_last_ok(comp(plop2_span_nth, [int(L), int(H), T, Rs0]), Rs, Lo, Hi) :-
+    L =:= Lo, H =:= Hi, Rs0 == Rs,
+    term_var_ids(T, TV), Rs = var(RI, _), ord_nonmember(RI, TV).
+pp_span_last_ok(comp('=', [Rs0, LT]), Rs, Lo, Hi) :-
+    Rs0 == Rs,
+    pp_list_of(LT, Vs),
+    Len is Hi - Lo + 1,
+    length(Vs, Len),
+    maplist(pp_cell_constant, Vs).
+
+:- relation(pp_span_last_ok/4).
+
+pp_cell_constant(atom(none)).
+pp_cell_constant(comp(c, [atom(_)])).
+
+%  position K: the span clauses, turned back into element clauses, are the
+%  checked clauses of NAME__charK__alt (in order)
+pp_span_matches(RCs, Key, J, Lo, Cs, Where, K) :-
+    Sp = spec(Key, J, K),
+    findall(C, ( member(Sp1-C, RCs), Sp1 == Sp ), Checked),
+    pp_sp_name(Sp, SN),
+    atom_concat(SN, '__alt', AN),
+    maplist(pp_unspan(J, Lo, K, AN), Cs, Back),
+    format(string(M), "~w: does not give the checked program of position ~d", [Where, K]),
+    pp_ensure(( same_length(Back, Checked), maplist(pp_variant, Back, Checked) ), M).
+
+pp_unspan(J, Lo, K, AN, clause(comp(_, Args), Body, NV), clause(comp(AN, Args1), Body1, NV1)) :-
+    R = var(NV, 'R'),
+    NV1 is NV + 1,
+    replace_nth0(Args, J, R, Args1),
+    conj_list(Body, Gs),
+    pp_split_last(Gs, Prefix, Last),
+    pp_unspan_last(Last, Lo, K, R, Last1),
+    conc(Prefix, [Last1], Gs1),
+    mk_conj(Gs1, Body1).
+
+pp_unspan_last(comp(plop2_span, [_, _, Parts, _]), _, K, R, comp(plop2_chain, [int(K), Parts, R])).
+pp_unspan_last(comp(plop2_span_nth, [_, _, T, _]), _, K, R, comp(plop2_nth_r, [int(K), T, R])).
+pp_unspan_last(comp('=', [_, LT]), Lo, K, R, comp('=', [R, V])) :-
+    pp_list_of(LT, Vs),
+    I is K - Lo + 1,
+    nth1(I, Vs, V).
+
+:- relation(pp_unspan_last/5).
+
+%  check_chars(+IntervalSteps, +Step, -Clause): the runs of the key cover
+%  1..N in order; the chars program joins them.
+check_chars(ISteps, T, clause(comp(Name, Args), Body, NV)) :-
+    if_commit(T = comp(chars_step, [comp('/', [atom(F), int(N)]), int(J), int(Nn)]),
+              true, pp_fail("bad chars_step")),
+    Key = F/N,
+    maplist(pp_iv_of, ISteps, Ivs0),
+    findall(Lo-iv(Lo, Hi, Kind), ( member(iv(K1, J1, Lo, Hi, Kind), Ivs0), K1 == Key, J1 =:= J ), LIs),
+    keysort(LIs, Sorted),
+    findall(I, member(_-I, Sorted), Ivs),
+    pp_ensure(pp_contiguous(Ivs, 1, Nn), "chars_step: the intervals do not cover 1..N in order"),
+    pp_chars_name(Key, J, Nn, Name),
+    pp_head_vars(N, As),
+    replace_nth0(As, J, var(N, 'Rs'), Args),
+    length(Ivs, NR),
+    numbered_list(Ivs, 0, NIvs),
+    maplist(pp_chars_piece(Key, J, As, N), NIvs, GPs),
+    findall(G, member(G-_, GPs), Gs),
+    findall(P, member(_-P, GPs), Ps),
+    list_t(Ps, PL),
+    conc(Gs, [comp(plop2_append_all, [PL, var(N, 'Rs')])], All),
+    mk_conj(All, Body),
+    NV is N + 1 + NR.
+
+pp_contiguous([], K, Nn) :-
+    K =:= Nn + 1.
+pp_contiguous([iv(Lo, Hi, _)|Ivs], K, Nn) :-
+    Lo =:= K,
+    K1 is Hi + 1,
+    pp_contiguous(Ivs, K1, Nn).
+
+pp_chars_piece(Key, J, As, N, I-iv(Lo, Hi, Kind), G-Piece) :-
+    V is N + 1 + I,
+    format(atom(VN), "R~d", [I]),
+    X = var(V, VN),
+    replace_nth0(As, J, X, Args),
+    if_commit(memberchk(Kind, [span, loop]),
+              ( pp_iv_name(spec(Key, J, Lo), Lo, Hi, Name), G = comp(Name, Args), Piece = X ),
+              ( pp_sp_name(spec(Key, J, Lo), SN), atom_concat(SN, '__r', RN),
+                G = comp(RN, Args), list_t([X], Piece) )).
+
+interval_helper_copy_lines([
+  "plop2_span(Lo, Hi, Parts, Rs) :- plop2_parts_elems(Parts, Es), plop2_span_from(1, Lo, Hi, Es, Rs).",
+  "plop2_span_nth(Lo, Hi, T, Rs) :- plop2_span(Lo, Hi, [plop2_value(T)], Rs).",
+  "plop2_parts_elems([], []).",
+  "plop2_parts_elems([P|Ps], Es) :- plop2_part_elems(P, E1), plop2_parts_elems(Ps, E2), append(E1, E2, Es).",
+  "plop2_part_elems(plop2_static(Es), Es).",
+  "plop2_part_elems(plop2_value(V), Es) :- plop2_value_elems(V, Es).",
+  "plop2_part_elems(plop2_chain_c(Ps), Es) :- plop2_parts_elems(Ps, Es).",
+  "plop2_value_elems(V, Es) :- ( is_list(V) -> Es = V ; integer(V) -> number_chars(V, Es) ; atom(V) -> atom_chars(V, Es) ; Es = [] ).",
+  "plop2_span_from(K, Lo, Hi, Es, Rs) :- ( K > Hi -> Rs = [] ; Es = [E|Es1] -> K1 is K + 1, ( K >= Lo -> Rs = [c(E)|Rs1] ; Rs = Rs1 ), plop2_span_from(K1, Lo, Hi, Es1, Rs1) ; plop2_span_none(K, Lo, Hi, Rs) ).",
+  "plop2_span_none(K, Lo, Hi, Rs) :- ( K > Hi -> Rs = [] ; K1 is K + 1, ( K >= Lo -> Rs = [none|Rs1] ; Rs = Rs1 ), plop2_span_none(K1, Lo, Hi, Rs1) ).",
+  "plop2_append_all([], []).",
+  "plop2_append_all([L|Ls], Rs) :- plop2_append_all(Ls, R0), append(L, R0, Rs)."
+]).

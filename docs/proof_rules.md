@@ -134,3 +134,48 @@ type test or comparison on an input variable is an error. It requires:
 
 A watched run never inspects the characters, so its single answer holds for
 every instantiation of them.
+
+## Interval steps (rule INTERVAL)
+
+`interval_step(Key, J, Lo, Hi, Kind)` justifies the program for the run of
+positions `Lo..Hi` of output argument `J`, and `chars_step(Key, J, N)` the
+program `NAME__charsN` that joins the runs.
+
+- **span.** Every clause of `NAME__spanLo_Hi__alt` has the result list `Rs`
+  at the output position and in its last goal only. Its last goal is
+  `plop2_span(Lo, Hi, Parts, Rs)`, `plop2_span_nth(Lo, Hi, T, Rs)` or
+  `Rs = [V_Lo, ..., V_Hi]` with constants `c(Atom)` or `none`. For each `K` in
+  `Lo..Hi`, the clauses with that last goal turned back into
+  `plop2_chain(K, Parts, R)`, `plop2_nth_r(K, T, R)` or `R = V_K` must be
+  variants, in order, of the checked clauses of `NAME__charK__alt`.
+- **loop** (`--loops`). Every clause of `NAME__spanLo_Hi__at(K, ...)` has a
+  variable first argument `K`. For each `k` in `Lo..Hi`, the clause with `K`
+  replaced by `k` must be a variant of the checked clause of
+  `NAME__charK__alt`.
+- **single.** One position, read through its own `NAME__charK__r`.
+
+The checker regenerates the wrappers (`NAME__spanLo_Hi`, and for loops
+`__loop` and `__r`) and `NAME__charsN`. It requires the runs of each key to
+cover `1..N` in order.
+
+**Why a run gives the per-position answers.** `NAME__charK__r(In, R)` is
+`once(NAME__charK__alt(In, R))` with `R` unbound. The last goal of each
+clause never fails when its result is unbound: `plop2_chain/3` and
+`plop2_nth_r/3` always answer `c(_)` or `none`, and `R = V` binds a fresh
+variable. The goals before it are the same for every `K`. So the clause that
+gives the first answer, and the bindings of its earlier goals, are the same
+for every `K` in the run, and `once` over the span clauses picks that same
+clause and those bindings.
+
+**Lemma (span).** `plop2_span(Lo, Hi, Parts, Rs)` gives
+`Rs = [R_Lo, ..., R_Hi]` with `plop2_chain(K, Parts, R_K)`. Each part's
+elements are contiguous: `plop2_nth_r(J, T, _)` answers `c(_)` exactly for
+`J = 1 .. length(T)`, for a list, an atom (its characters) or an integer
+(`number_chars/2`). It answers `none` for anything else. By induction on the
+parts, `plop2_chain(K, Parts, R)` is then element `K` of the concatenation of
+the parts' elements. When part `P` has no element `K`, `plop2_part_length(P,
+K, L)` is its length, and the rest is indexed from `K - L`. `plop2_span/4`
+builds that concatenation once (`plop2_parts_elems/2`) and reads elements `Lo`
+to `Hi`, with `none` past its end. A loop over `K = Lo..Hi` calling
+`NAME__spanLo_Hi__at(K, ...)` gives the per-position answers by the
+substitution check above.
